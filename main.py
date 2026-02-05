@@ -2,59 +2,50 @@ import streamlit as st
 import uuid
 from auth import get_auth_url, get_token_from_code
 
-st.set_page_config(page_title="Streamlit App", page_icon="👋")
+st.set_page_config(page_title="Streamlit Web App")
 
-# --- DEBUG MODE ---
-# Set this to False when you go to production
-DEBUG = True 
-
-# --- 1. SESSION STORAGE ---
+# --- 1. GLOBAL STATE CACHE (The Fix) ---
+# This dictionary survives page reloads.
+# We use it to remember valid login attempts.
 @st.cache_resource
-def get_login_cache():
+def get_state_cache():
     return {}
 
 # --- 2. AUTH HANDLER ---
 def handle_auth():
-    # If already logged in, stop.
     if "user" in st.session_state and st.session_state.user:
         return
 
-    # Get params
-    params = st.query_params
-    code = params.get("code")
-    state = params.get("state")
+    # Capture return params
+    query_params = st.query_params
+    code = query_params.get("code")
+    returned_state = query_params.get("state")
 
-    if code and state:
-        login_cache = get_login_cache()
+    if code and returned_state:
+        # Access the global cache
+        state_cache = get_state_cache()
         
-        # 1. Retrieve the flow
-        saved_flow = login_cache.pop(state, None)
-        
-        if saved_flow:
+        # VALIDATION: Check if this state exists in our cache
+        if returned_state in state_cache:
+            # It's valid! Remove it to prevent replay attacks
+            del state_cache[returned_state]
+            
             try:
-                # 2. Exchange code for token
-                result = get_token_from_code(params, saved_flow)
+                # Exchange code for token
+                result = get_token_from_code(code)
                 
                 if "error" in result:
-                    st.error(f"❌ Login Failed.")
-                    st.write(f"**Error Description:** {result.get('error_description')}")
-                    if DEBUG:
-                        with st.expander("🔍 Debug Details (Show this to dev)"):
-                            st.json(result)
+                    st.error(f"Login Failed: {result.get('error_description')}")
                 else:
-                    # SUCCESS
                     st.session_state.user = result.get("id_token_claims")
                     st.query_params.clear()
                     st.rerun()
             except Exception as e:
-                st.error(f"❌ An internal error occurred: {e}")
-                if DEBUG:
-                    st.write("Exception details:", e)
+                st.error(f"Internal Error: {e}")
         else:
-            st.warning("⚠️ Session expired. Please try clicking login again.")
-            if DEBUG:
-                st.write(f"Received State: {state}")
-                st.write(f"Current Cache Keys: {list(login_cache.keys())}")
+            # If the state isn't in our cache, it's either an attack or a lost session
+            st.error("❌ Process Error: No login flow initiated (Session mismatch).")
+            st.warning("Please try clicking 'Login' again.")
 
 handle_auth()
 
@@ -68,38 +59,32 @@ with st.sidebar:
     else:
         st.write("🔴 Not Authenticated")
         
-        # Generate new flow
-        flow = get_auth_url()
-        msal_state = flow["state"]
+        # 1. Generate a random unique ID
+        new_state = str(uuid.uuid4())
         
-        # Save to cache
-        get_login_cache()[msal_state] = flow
+        # 2. Save it to GLOBAL cache (not session state)
+        get_state_cache()[new_state] = True
         
-        # Link
-        auth_url = flow["auth_uri"]
+        # 3. Generate URL with this state
+        auth_url = get_auth_url(new_state)
+        
         st.markdown(
-            f'<a href="{auth_url}" target="_self" style="text-decoration:none;">'
-            f'<button style="background-color:#0078D4;color:white;border:none;padding:10px;border-radius:5px;cursor:pointer;width:100%;">'
-            f'🚀 Login with Azure AD</button></a>',
+            f'<a href="{auth_url}" target="_self">'
+            f'<button style="padding:10px; width:100%;">🚀 Login with Azure AD</button></a>',
             unsafe_allow_html=True
         )
 
 # --- PAGES ---
-def home_page():
-    st.title("🏠 Home Page")
-    st.write("Public Access.")
+def home():
+    st.title("🏠 Public Home")
 
-def details_page():
-    st.title("📊 Details Page")
-    if "user" not in st.session_state or not st.session_state.user:
-        st.error("⛔ ACCESS DENIED")
+def protected():
+    st.title("🔒 Protected Data")
+    if not st.session_state.get("user"):
+        st.error("Access Denied")
         st.stop()
-    st.write(f"Welcome **{st.session_state.user.get('name')}**")
+    st.success("Authorized!")
+    st.json(st.session_state.user)
 
-pg = st.navigation({
-    "Menu": [
-        st.Page(home_page, title="Home"),
-        st.Page(details_page, title="Details"),
-    ]
-})
+pg = st.navigation([st.Page(home, title="Home"), st.Page(protected, title="Secret")])
 pg.run()
